@@ -1,0 +1,129 @@
+server:
+  port: ${SERVER_PORT:9090}
+
+spring:
+  application:
+    name: api-gateway
+  profiles:
+    active: aws
+  main:
+    web-application-type: reactive
+  cloud:
+    gateway:
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        corsConfigurations:
+          '[/**]':
+            allowedOriginPatterns: ${CORS_ALLOWED_ORIGINS}
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - DELETE
+              - OPTIONS
+            allowedHeaders: "*"
+            allowCredentials: true
+      server:
+        webflux:
+          routes:
+          - id: user-service
+            uri: ${USER_SERVICE_URI:lb://USER-SERVICE}
+            predicates:
+              - Path=/api/v1/usuarios/**, /api/v1/auth/**
+            filters:
+              - name: CircuitBreaker
+                args:
+                  name: userServiceCB
+                  fallbackUri: forward:/fallback/userServiceFallback
+
+          - id: academy-service
+            uri: ${ACADEMY_SERVICE_URI:lb://ACADEMY-SERVICE}
+            predicates:
+              - Path=/api/v1/cursos/**, /api/v1/asignaturas/**, /api/v1/matriculas/**, /api/v1/calificaciones/**
+            filters:
+              - name: CircuitBreaker
+                args:
+                  name: academyServiceCB
+                  fallbackUri: forward:/fallback/academyServiceFallback
+
+          - id: records-service
+            uri: ${RECORDS_SERVICE_URI:lb://RECORDS-SERVICE}
+            predicates:
+              - Path=/api/v1/asistencias/**, /api/v1/anotaciones/**
+            filters:
+              - name: CircuitBreaker
+                args:
+                  name: recordsServiceCB
+                  fallbackUri: forward:/fallback/recordsServiceFallback
+      httpclient:
+        connect-timeout: 20000
+        response-timeout: 120s
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL}
+    register-with-eureka: true
+    fetch-registry: true
+  instance:
+    prefer-ip-address: false
+    hostname: ${EUREKA_INSTANCE_HOSTNAME:api-gateway.colegio.local}
+    lease-renewal-interval-in-seconds: 10
+    lease-expiration-duration-in-seconds: 30
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+
+resilience4j:
+  circuitbreaker:
+    config:
+      default:
+        timeout: 30s
+        slidingWindowSize: 10
+        minimumNumberOfCalls: 5
+        permittedNumberOfCallsInHalfOpenState: 3
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+        waitDurationInOpenState: 5s
+        failureRateThreshold: 50
+        slowCallRateThreshold: 100
+        slowCallDurationThreshold: 2s
+      instances:
+        userServiceCB:
+          slidingWindowSize: 10
+          minimumNumberOfCalls: 5
+          failureRateThreshold: 50
+          waitDurationInOpenState: 10s
+        academyServiceCB:
+          slidingWindowSize: 10
+          minimumNumberOfCalls: 5
+          failureRateThreshold: 50
+          waitDurationInOpenState: 10s
+        recordServiceCB:
+          slidingWindowSize: 10
+          minimumNumberOfCalls: 5
+          failureRateThreshold: 50
+          waitDurationInOpenState: 10s
+  timelimiter:
+    instances:
+      userServiceCB:
+        timeoutDuration: 30s
+        cancelRunningFuture: true
+      academyServiceCB:
+        timeoutDuration: 30s
+        cancelRunningFuture: true
+      recordServiceCB:
+        timeoutDuration: 30s
+        cancelRunningFuture: true
+
+logging:
+  level:
+    resilience4j: INFO
+    io.github.resilience4j: INFO
