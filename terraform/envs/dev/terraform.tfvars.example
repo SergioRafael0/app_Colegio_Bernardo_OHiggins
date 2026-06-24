@@ -1,0 +1,54 @@
+# =============================================================================
+# Terraform variables para entorno dev (AWS Academy Learner Lab)
+# =============================================================================
+# Copia este archivo a terraform.tfvars y completa los valores
+# (terraform.tfvars está en .gitignore - nunca commitear secretos)
+# =============================================================================
+
+aws_region = "us-east-1"
+project    = "colegio"
+environment = "dev"
+
+# Email del dueño del lab (para identificar recursos)
+lab_owner = "tu-email@colegio.local"
+
+# =============================================================================
+# Network: usar VPC por defecto (recomendado en AWS Academy Lab)
+# =============================================================================
+use_default_vpc    = true
+default_vpc_id     = ""
+create_nat_gateway = false
+azs                = ["us-east-1a", "us-east-1b"]
+
+# =============================================================================
+# RDS existente (NO se crea uno nuevo en lab)
+# =============================================================================
+rds_endpoint       = "db-fullstack3.cchqspisn0hc.us-east-1.rds.amazonaws.com:5432"
+rds_db_name_user   = "user_db"
+rds_db_name_academy = "academy_db"
+rds_db_name_records = "records_db"
+rds_username       = "postgres"
+db_user_password   = "Fullstack123."
+
+# =============================================================================
+# Secrets: si se dejan vacíos, se crean automáticamente
+# =============================================================================
+db_user_secret_arn = ""
+jwt_secret_arn     = ""
+jwt_secret_key     = "586B633834416E396D7436753879382F423F4428482B4C6250655367566B5970"
+
+# =============================================================================
+# LabRole (dejar vacío para crear roles nuevos, o setear arn:aws:iam::ACCOUNT:role/LabRole)
+# =============================================================================
+lab_role_arn = "arn:aws:iam::ACCOUNT_ID:role/LabRole"
+
+# =============================================================================
+# Deploy
+# =============================================================================
+image_tag = "latest"
+
+# =============================================================================
+# HTTPS (requiere certificate_arn válido)
+# =============================================================================
+enable_https    = false
+certificate_arn = ""

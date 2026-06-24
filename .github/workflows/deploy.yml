@@ -1,0 +1,139 @@
+name: Deploy to ECS
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Tag de la imagen a desplegar (ej. commit SHA)'
+        required: true
+        default: 'latest'
+        type: string
+      cluster:
+        description: 'Nombre del cluster ECS'
+        required: false
+        default: 'colegio-dev-cluster'
+        type: string
+      wait_for_stable:
+        description: 'Esperar a que los servicios estén estables'
+        required: false
+        default: 'true'
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: colegio
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  DEFAULT_CLUSTER: colegio-dev-cluster
+  DEFAULT_FRONTEND_TG: colegio-dev-fe-tg
+  DEFAULT_API_TG: colegio-dev-api-tg
+
+jobs:
+  deploy:
+    name: Forzar nuevo deploy en ECS
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolver cluster ECS
+        id: cluster
+        run: |
+          CLUSTER_NAME="${{ inputs.cluster || env.DEFAULT_CLUSTER }}"
+          if aws ecs describe-clusters --clusters "$CLUSTER_NAME" --query 'clusters[0].clusterArn' --output text 2>/dev/null | grep -q arn; then
+            echo "name=$CLUSTER_NAME" >> $GITHUB_OUTPUT
+            echo "Cluster encontrado: $CLUSTER_NAME"
+          else
+            echo "ERROR: cluster $CLUSTER_NAME no existe" >&2
+            exit 1
+          fi
+
+      - name: Listar servicios
+        id: list
+        run: |
+          SERVICES=$(aws ecs list-services --cluster ${{ steps.cluster.outputs.name }} --query 'serviceArns[]' --output text | xargs -n1 basename | sort)
+          echo "Servicios encontrados:"
+          echo "$SERVICES"
+          echo "list<<EOF" >> $GITHUB_OUTPUT
+          echo "$SERVICES" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Forzar nuevo deploy
+        run: |
+          SERVICES=$(echo "${{ steps.list.outputs.list }}" | grep "^colegio-" | sed 's/^colegio-//')
+          for svc in $SERVICES; do
+            echo "→ Forzando deploy: colegio-$svc"
+            aws ecs update-service \
+              --cluster ${{ steps.cluster.outputs.name }} \
+              --service "colegio-$svc" \
+              --force-new-deployment \
+              --query 'service.serviceName' \
+              --output text
+          done
+
+      - name: Esperar servicios estables
+        if: ${{ inputs.wait_for_stable != 'false' }}
+        run: |
+          CLUSTER=${{ steps.cluster.outputs.name }}
+          SERVICES=$(aws ecs list-services --cluster "$CLUSTER" --query 'serviceArns[]' --output text | xargs -n1 basename | grep "^colegio-" | tr '\n' ' ')
+          echo "Esperando a que los servicios estén estables: $SERVICES"
+          aws ecs wait services-stable --cluster "$CLUSTER" --services $SERVICES
+          echo "✅ Todos los servicios están estables"
+
+      - name: Smoke test - Frontend
+        run: |
+          ALB_DNS=$(aws elbv2 describe-load-balancers --names "${{ env.DEFAULT_CLUSTER }}-alb" --query 'LoadBalancers[0].DNSName' --output text 2>/dev/null || echo "")
+          if [ -z "$ALB_DNS" ]; then
+            echo "No se pudo obtener DNS del ALB, saltando smoke test"
+            exit 0
+          fi
+          echo "Probando http://$ALB_DNS/health ..."
+          for i in {1..30}; do
+            if curl -sf --max-time 10 "http://$ALB_DNS/health"; then
+              echo "✅ Frontend respondiendo"
+              exit 0
+            fi
+            echo "Intento $i/30 falló, esperando 10s..."
+            sleep 10
+          done
+          echo "❌ Frontend no responde"
+          exit 1
+
+      - name: Smoke test - API Gateway
+        run: |
+          ALB_DNS=$(aws elbv2 describe-load-balancers --names "${{ env.DEFAULT_CLUSTER }}-alb" --query 'LoadBalancers[0].DNSName' --output text 2>/dev/null || echo "")
+          if [ -z "$ALB_DNS" ]; then
+            echo "No se pudo obtener DNS del ALB, saltando smoke test"
+            exit 0
+          fi
+          echo "Probando http://$ALB_DNS/actuator/health (a través de API Gateway) ..."
+          for i in {1..30}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "http://$ALB_DNS/actuator/health" || echo "000")
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; then
+              echo "✅ API Gateway respondiendo (status=$STATUS)"
+              exit 0
+            fi
+            echo "Intento $i/30 falló (status=$STATUS), esperando 10s..."
+            sleep 10
+          done
+          echo "❌ API Gateway no responde"
+          exit 1
+
+      - name: Estado final de los servicios
+        if: always()
+        run: |
+          aws ecs describe-services \
+            --cluster ${{ steps.cluster.outputs.name }} \
+            --services $(aws ecs list-services --cluster ${{ steps.cluster.outputs.name }} --query 'serviceArns[]' --output text | xargs -n1 basename | grep "^colegio-" | tr '\n' ' ') \
+            --query 'services[].{name:serviceName,running:runningCount,desired:desiredCount,status:status,deployments:length(deployments)}' \
+            --output table

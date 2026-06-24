@@ -1,0 +1,183 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  detect:
+    name: Detectar cambios
+    runs-on: ubuntu-latest
+    outputs:
+      frontend: ${{ steps.filter.outputs.frontend }}
+      user-service: ${{ steps.filter.outputs.user-service }}
+      academy-service: ${{ steps.filter.outputs.academy-service }}
+      records-service: ${{ steps.filter.outputs.records-service }}
+      api-gateway: ${{ steps.filter.outputs.api-gateway }}
+      bff-service: ${{ steps.filter.outputs.bff-service }}
+      eureka-server: ${{ steps.filter.outputs.eureka-server }}
+      terraform: ${{ steps.filter.outputs.terraform }}
+      any: ${{ steps.filter.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            any:
+              - 'services/**'
+              - 'Frontend/**'
+              - 'terraform/**'
+              - '.github/workflows/**'
+            frontend:
+              - 'Frontend/**'
+            user-service:
+              - 'services/user-service/**'
+            academy-service:
+              - 'services/academy-service/**'
+            records-service:
+              - 'services/records-service/**'
+            api-gateway:
+              - 'services/api-gateway/**'
+            bff-service:
+              - 'services/bff-service/**'
+            eureka-server:
+              - 'services/eureka-server/**'
+            terraform:
+              - 'terraform/**'
+
+  backend-checks:
+    name: "Java: ${{ matrix.service }}"
+    needs: detect
+    if: |
+      needs.detect.outputs.user-service == 'true' ||
+      needs.detect.outputs.academy-service == 'true' ||
+      needs.detect.outputs.records-service == 'true' ||
+      needs.detect.outputs.api-gateway == 'true' ||
+      needs.detect.outputs.bff-service == 'true' ||
+      needs.detect.outputs.eureka-server == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - user-service
+          - academy-service
+          - records-service
+          - api-gateway
+          - bff-service
+          - eureka-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Saltar si ${{ matrix.service }} no cambió"
+        if: needs.detect.outputs[matrix.service] != 'true'
+        run: |
+          echo "${{ matrix.service }} no fue modificado en este PR"
+          exit 0
+
+      - name: Setup Java
+        if: needs.detect.outputs[matrix.service] == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Maven
+        if: needs.detect.outputs[matrix.service] == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-${{ matrix.service }}-${{ hashFiles(format('services/{0}/pom.xml', matrix.service)) }}
+          restore-keys: |
+            ${{ runner.os }}-m2-${{ matrix.service }}-
+
+      - name: Compilar
+        if: needs.detect.outputs[matrix.service] == 'true'
+        working-directory: services/${{ matrix.service }}
+        run: ./mvnw -B -ntp compile
+
+      - name: Test
+        if: needs.detect.outputs[matrix.service] == 'true'
+        working-directory: services/${{ matrix.service }}
+        run: ./mvnw -B -ntp test
+
+  frontend-checks:
+    name: Frontend
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: Frontend/package-lock.json
+
+      - name: Instalar
+        working-directory: Frontend
+        run: npm ci || npm install
+
+      - name: Lint
+        working-directory: Frontend
+        run: npm run lint
+
+      - name: Test
+        working-directory: Frontend
+        run: npm test -- --run
+
+      - name: Build
+        working-directory: Frontend
+        run: npm run build
+
+  terraform-checks:
+    name: Terraform
+    needs: detect
+    if: needs.detect.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.15.6'
+
+      - name: terraform fmt
+        run: terraform fmt -recursive -check -diff
+        working-directory: terraform
+
+      - name: terraform init
+        run: terraform init -backend=false -input=false
+        working-directory: terraform/envs/dev
+
+      - name: terraform validate
+        run: terraform validate -no-color
+        working-directory: terraform/envs/dev
+
+  summary:
+    name: Resumen
+    needs:
+      - detect
+      - backend-checks
+      - frontend-checks
+      - terraform-checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resumen del PR
+        run: |
+          echo "### Resumen de PR checks" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Resultado |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|-----------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Backend | ${{ needs.backend-checks.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Frontend | ${{ needs.frontend-checks.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Terraform | ${{ needs.terraform-checks.result }} |" >> $GITHUB_STEP_SUMMARY
